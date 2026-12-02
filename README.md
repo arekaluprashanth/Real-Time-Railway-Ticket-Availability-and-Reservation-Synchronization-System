@@ -1,112 +1,85 @@
 # RailSync — Real-Time Railway Ticket Availability & Reservation Synchronization System
 
-RailSync is a production-ready, full-stack railway reservation platform built from the **RailSync Software Requirements Specification (SRS v1.0)**. It combines ACID row-level database locking (`SELECT ... FOR UPDATE`), zero-refresh Server-Sent Events (SSE) synchronization, role-based access control (Passenger, Administrator, System Auditor), and an advisory AI/ML demand & sell-out intelligence engine.
+RailSync is a distributed, event-driven railway reservation platform designed to eliminate stale seat availability, race-condition overbooking, and delayed cancellation updates. Every booking, cancellation, and quota change is executed inside an ACID PostgreSQL transaction and broadcast to connected clients in real time without page refreshes.
 
-## Architecture & SRS Alignment
+---
 
-- **Frontend**: Next.js 15 (App Router, React 19, TypeScript) + Tailwind CSS v4 in a modern dark-mode UI (`Plus Jakarta Sans` + `JetBrains Mono` tabular figures).
-- **Backend / API Layer**: Modular Route Handlers (`/api/v1/...`) backed by layered Services & parameterized PostgreSQL DAOs (`src/lib/dao/`).
-- **Database (3NF PostgreSQL 16)**:
-  - `users`, `stations`, `trains`, `train_routes`, `train_schedules`, `inventory`, `bookings`, `passengers`, `sync_events`, `audit_logs`, `system_settings`.
-  - Enforces `CHECK (available_seats >= 0)` and `UNIQUE (schedule_id, class_type)`.
-  - Uses explicit `BEGIN ... SELECT ... FOR UPDATE ... COMMIT` transactions so concurrent requests competing for the last seat produce **zero overbooking**.
-- **Real-Time Sync**: Persistent SSE stream (`/api/v1/sync/stream`) with 25-second heartbeats, exponential backoff reconnection (1s → 30s), reconnect snapshot reconciliation, and serverless-compatible delta catchup via `sync_events`.
-- **AI / ML Engine (`src/lib/ai/predictor.ts`)**:
-  - **Demand Forecasting (7–30d)**: Ridge / Random Forest-inspired horizon curve with confidence bounds.
-  - **Sell-Out Probability**: Logistic scoring $P = \sigma(\beta_0 + \beta_1 \cdot \text{SeatsLeft} + \beta_2 \cdot d(\text{Bookings})/dt + \beta_3 \cdot \text{DaysToDeparture} + \beta_4 \cdot \text{IsWeekend})$.
-  - **Waitlist Confirmation**: Cox Proportional Hazards survival estimate.
-  - **Alternative Train Ranker**: Top-3 corridor trains (±4h window) scored via $w_1(S_{\text{avail}}/S_{\text{total}}) - w_2(|\Delta T_{\text{depart}}|/T_{\max}) - w_3(|\text{Fare}(A_i)-\text{Fare}_{\text{base}}|/\text{Fare}_{\text{base}})$.
-- **Security & RBAC**: Bcrypt (cost 12) password hashing, HS256 JWT (15-min access + 7-day HTTP-only refresh cookie), sliding-window IP rate limiting (30 searches/min, 5 bookings/min), and strict route guards for `ROLE_PASSENGER`, `ROLE_ADMIN`, and `ROLE_AUDITOR`.
+## Core Capabilities
 
-## Demo Credentials
+- **Zero-Refresh Live Availability**: Seat counts update automatically across all connected clients via Server-Sent Events (SSE) with 25-second heartbeats, exponential-backoff reconnection (1s → 30s), and snapshot reconciliation.
+- **Concurrency-Safe Reservation (`SELECT ... FOR UPDATE`)**: Row-level locking on `inventory` rows guarantees zero overbooking when multiple users compete for the last available seat.
+- **Instant Cancellation & Inventory Release**: Cancelling a PNR calculates policy-based refunds, increments available seats atomically, and broadcasts `INVENTORY_RESTORED` to viewing clients.
+- **Automatic Sold-Out Detection & Top-3 Alternatives**: When available seats reach `0`, booking is disabled immediately and up to 3 alternative trains on the same corridor (±4h window) are ranked by seat ratio, departure gap, and fare difference.
+- **Advisory AI/ML Intelligence**:
+  - **Demand Forecasting (7–30 days)**: Ridge / Random Forest-style horizon curve with confidence bounds.
+  - **Sell-Out Probability**: Logistic model $P = \sigma(\beta_0 + \beta_1 \cdot \text{SeatsLeft} + \beta_2 \cdot d(\text{Bookings})/dt + \beta_3 \cdot \text{DaysToDeparture} + \beta_4 \cdot \text{IsWeekend})$.
+  - **Waitlist Confirmation Estimate**: Cox Proportional Hazards survival estimate.
+  - **Graceful Degradation**: Core search, booking, and cancellation remain fully operational if the AI service is offline.
+- **Role-Based Access Control (RBAC)**: Separate workflows for **Passengers**, **System Administrators**, and **System Auditors**.
 
-| Role | Email | Password |
-| :--- | :--- | :--- |
-| Passenger | `passenger@railsync.in` | `Passenger@123` |
-| Administrator | `admin@railsync.in` | `Admin@123` |
-| System Auditor | `auditor@railsync.in` | `Auditor@123` |
+---
 
-*(You can also sign in with one click on `/login` or register a new Passenger account at `/register`.)*
-
-## Local Development
-
-```bash
-# 1. Install dependencies
-npm install
-
-# 2. Configure environment variables (optional locally: falls back to embedded PGlite if DATABASE_URL is omitted)
-cp .env.example .env.local
-
-# 3. Start development server
-npm run dev
-```
-
-Visit `http://localhost:3000`.
-
-To run the automated concurrency & AI verification suite (`SELECT ... FOR UPDATE` with 15 parallel requests competing for 1 seat):
-
-```bash
-npm test
-```
-
-## Production Deployment on Vercel + Managed PostgreSQL
-
-RailSync is pre-configured for **Vercel** (`vercel.json` + serverless-safe `pg` connection pooling + automatic schema bootstrap & seeding on cold start).
-
-### Step 1: Provision a Production PostgreSQL Database
-
-Create a free managed PostgreSQL 16 database on **Neon** (`https://neon.tech`), **Supabase**, or **Vercel Postgres**, and copy its connection string:
+## System Architecture
 
 ```text
-postgresql://USER:PASSWORD@HOST/DATABASE?sslmode=require
+Presentation Layer (Next.js App Router + React + Tailwind CSS)
+        │  REST (JSON) + SSE (/api/v1/sync/stream)
+        ▼
+Application / API Layer (Route Handlers → Services → Parameterized DAOs)
+        ├── Auth & RBAC (Bcrypt cost 12, JWT 15m + HTTP-only refresh cookie)
+        ├── Concurrency Engine (BEGIN → SELECT ... FOR UPDATE → COMMIT)
+        ├── Real-Time Sync Gateway (sync_events log + EventEmitter + SSE)
+        └── AI/ML Predictor (Demand, Sell-Out, Waitlist, Alternatives)
+        │
+        ▼
+PostgreSQL 16 (3NF Schema: users, stations, trains, train_routes,
+               train_schedules, inventory, bookings, passengers,
+               sync_events, audit_logs, system_settings)
 ```
 
-*(Optional)* If you want to pre-apply the schema manually, run `database/schema.sql` against your database. Otherwise, RailSync initializes all tables, indexes, and initial stations/trains/demo accounts automatically on its first request.
+---
 
-### Step 2: Push Repository to GitHub
+## User Roles
+
+| Role | Capabilities |
+| :--- | :--- |
+| **Passenger** (`ROLE_PASSENGER`) | Register/login, search trains with station autocomplete, view live seat badges (`AVAILABLE`, `RAC`, `WAITLIST`, `SOLD OUT`), book up to 6 passengers per PNR, print e-tickets, track PNR status, cancel tickets with refund preview. |
+| **Administrator** (`ROLE_ADMIN`) | Add/deactivate trains and schedules, configure coach seat quotas and fares, cancel/restore schedules, manage user roles and account status, monitor active streams, trigger synthetic traffic/AI outage simulations, export audit snapshots. |
+| **System Auditor** (`ROLE_AUDITOR`) | Read-only access to audit logs, observed p50/p95 latency telemetry, ML evaluation metrics (MAE, ROC-AUC, C-Index), and an interactive parallel concurrency race test runner (`SELECT ... FOR UPDATE`). |
+
+---
+
+## Principal REST & Sync Endpoints
+
+| Method | Endpoint | Purpose |
+| :--- | :--- | :--- |
+| `GET` | `/api/v1/health` | Database connectivity & latency check |
+| `POST` | `/api/v1/auth/register` | Register passenger account (Bcrypt-12) |
+| `POST` | `/api/v1/auth/login` | Authenticate & issue JWT + HTTP-only cookies |
+| `GET` | `/api/v1/trains/search` | Search trains by `src`, `dst`, `date`, `classType` |
+| `GET` | `/api/v1/trains/{id}/availability` | Fetch authoritative availability snapshot |
+| `POST` | `/api/v1/bookings/reserve` | Atomic seat reservation with `SELECT ... FOR UPDATE` |
+| `POST` | `/api/v1/bookings/cancel` | Cancel PNR, compute refund, release seats |
+| `GET` | `/api/v1/bookings/pnr/{pnr}` | Public/passenger 10-digit PNR status lookup |
+| `GET` | `/api/v1/ai/predictions/{id}` | Demand forecast, sell-out probability, alternatives |
+| `GET` | `/api/v1/sync/stream` | Real-time SSE stream with 25s heartbeat |
+| `POST` | `/api/v1/auditor/concurrency-test` | Parallel last-seat contention verification |
+
+---
+
+## Deployment Instructions (Vercel + PostgreSQL)
+
+1. **Provision PostgreSQL**: Create a PostgreSQL 16 database on [Neon](https://neon.tech) or [Supabase](https://supabase.com) and copy the connection string (`postgresql://...?sslmode=require`).
+2. **Configure Vercel Environment Variables**:
+   - `DATABASE_URL` — PostgreSQL connection string
+   - `JWT_SECRET` — 32+ character random secret
+   - `REQUIRE_POSTGRES` — `true`
+3. **Deploy**: Import the repository at [vercel.com/new](https://vercel.com/new) and click **Deploy**. Schema creation and initial seed data run automatically on first request.
+
+### Local Development
 
 ```bash
-git init
-git add .
-git commit -m "feat: initial RailSync real-time railway reservation platform"
-git branch -M main
-git remote add origin https://github.com/<YOUR_GITHUB_USERNAME>/railsync.git
-git push -u origin main
-```
-
-### Step 3: Deploy to Vercel
-
-Option A — **Vercel Dashboard (Recommended)**:
-1. Go to [vercel.com/new](https://vercel.com/new) and import your `railsync` GitHub repository.
-2. Under **Environment Variables**, configure:
-   - `DATABASE_URL` = your PostgreSQL connection string (`postgresql://...?sslmode=require`)
-   - `JWT_SECRET` = a random 32+ character secret string (e.g. `openssl rand -hex 32`)
-   - `REQUIRE_POSTGRES` = `true`
-3. Click **Deploy**.
-
-Option B — **Vercel CLI**:
-```bash
-npx vercel login
-npx vercel env add DATABASE_URL production
-npx vercel env add JWT_SECRET production
-npx vercel env add REQUIRE_POSTGRES production
-npx vercel --prod
-```
-
-### Health Verification After Deployment
-
-Verify database connectivity in production:
-
-```bash
-curl https://<your-app>.vercel.app/api/v1/health
-```
-
-Expected response:
-```json
-{
-  "status": "ok",
-  "service": "RailSync API",
-  "database": "postgres",
-  "dbLatencyMs": 14.2
-}
+npm install
+npm run dev      # http://localhost:3000 (uses DATABASE_URL or embedded PGlite)
+npm test         # Runs 15-worker parallel SELECT ... FOR UPDATE concurrency test
 ```

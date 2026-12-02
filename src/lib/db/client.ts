@@ -317,6 +317,13 @@ async function rawQuery<T extends QueryResultRow = QueryResultRow>(
 }
 
 async function initializeDatabase(): Promise<void> {
+  const existing = await rawQuery<{ tbl: string | null }>(
+    `SELECT to_regclass('public.stations')::text AS tbl`
+  );
+  if (existing[0]?.tbl) {
+    return;
+  }
+
   await rawExec(SCHEMA_SQL);
 
   const countRows = await rawQuery<{ count: string }>(

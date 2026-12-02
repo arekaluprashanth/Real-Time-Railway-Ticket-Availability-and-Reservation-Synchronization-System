@@ -310,10 +310,12 @@ export async function seedDatabase(db: SeedRunner): Promise<void> {
     stationMap.set(st.code, rows[0].station_id);
   }
 
-  // 2. Seed demo users (bcrypt cost 12 per SRS FR-01 & 3.5.1)
-  const passengerHash = await bcrypt.hash("Passenger@123", 12);
-  const adminHash = await bcrypt.hash("Admin@123", 12);
-  const auditorHash = await bcrypt.hash("Auditor@123", 12);
+  // 2. Seed demo users (bcrypt cost 12 per SRS FR-01 & 3.5.1) in parallel
+  const [passengerHash, adminHash, auditorHash] = await Promise.all([
+    bcrypt.hash("Passenger@123", 12),
+    bcrypt.hash("Admin@123", 12),
+    bcrypt.hash("Auditor@123", 12),
+  ]);
 
   const passengerUser = await db.query<{ user_id: string }>(
     `INSERT INTO users (name, email, password_hash, role, phone)
